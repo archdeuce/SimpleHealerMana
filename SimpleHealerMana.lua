@@ -96,47 +96,38 @@ end
 local function IsHealer(unit)
     if not UnitExists(unit) then return false end
 
-    -- 1. Проверка роли от сервера (LFG/Рейд роли на Sirus)
-    local role = UnitGroupRolesAssigned(unit)
-    if role == "HEALER" then return true end
+    -- 1. Детекция роли через backport API Sirus (UnitGroupRolesAssigned возвращает 3 значения)
+    local isTank, isHealer, isDamage = UnitGroupRolesAssigned(unit)
+    if isHealer then return true end
+    if isTank or isDamage then return false end
 
-    -- 2. Если это проверка себя, смотрим таланты
+    -- 2. Если роли нет, проверяем таланты игрока (самый надежный метод для себя)
     if UnitIsUnit(unit, "player") then
         local _, class = UnitClass("player")
-        local tab1, tab2, tab3
+        local specGroup = GetActiveTalentGroup()
+        local _, _, t1 = GetTalentTabInfo(1, nil, nil, specGroup)
+        local _, _, t2 = GetTalentTabInfo(2, nil, nil, specGroup)
+        local _, _, t3 = GetTalentTabInfo(3, nil, nil, specGroup)
+        t1, t2, t3 = t1 or 0, t2 or 0, t3 or 0
 
+        -- Паладин: 1-Свет, 2-Прот, 3-Ретри. Прист: 1-ДК, 2-Холи, 3-ШП. Шам/Дру: 3-Ресто.
         if class == "PALADIN" then
-            _, _, tab1 = GetTalentTabInfo(1) -- Holy
-            _, _, tab2 = GetTalentTabInfo(2) -- Prot
-            _, _, tab3 = GetTalentTabInfo(3) -- Ret
-            return (tab1 or 0) > (tab2 or 0) and (tab1 or 0) > (tab3 or 0)
+            return t1 > t2 and t1 > t3
         elseif class == "PRIEST" then
-            _, _, tab1 = GetTalentTabInfo(1) -- Disc
-            _, _, tab2 = GetTalentTabInfo(2) -- Holy
-            _, _, tab3 = GetTalentTabInfo(3) -- Shadow
-            return (tab1 or 0) > (tab3 or 0) or (tab2 or 0) > (tab3 or 0)
-        elseif class == "SHAMAN" then
-            _, _, tab1 = GetTalentTabInfo(1) -- Ele
-            _, _, tab2 = GetTalentTabInfo(2) -- Enh
-            _, _, tab3 = GetTalentTabInfo(3) -- Resto
-            return (tab3 or 0) > (tab1 or 0) and (tab3 or 0) > (tab2 or 0)
-        elseif class == "DRUID" then
-            _, _, tab1 = GetTalentTabInfo(1) -- Balance
-            _, _, tab2 = GetTalentTabInfo(2) -- Feral
-            _, _, tab3 = GetTalentTabInfo(3) -- Resto
-            return (tab3 or 0) > (tab1 or 0) and (tab3 or 0) > (tab2 or 0)
+            return t1 > t3 or t2 > t3
+        elseif class == "SHAMAN" or class == "DRUID" then
+            return t3 > t1 and t3 > t2
         end
     end
 
-    -- 3. Fallback: классовый фильтр + наличие маны (для обычных групп)
-    local _, class = UnitClass(unit)
-    local powerType = UnitPowerType(unit)
-    if powerType == 0 and
-        (class == "PRIEST" or class == "PALADIN" or class == "SHAMAN" or class ==
-            "DRUID") then
-        -- В рейде, если роль назначена другому, а у этого юнита роли нет - скорее всего он не хил
-        if IsInRaid() and role == "NONE" then return false end
-        return true
+    -- 3. Поддержка LibGroupTalents-1.0 (используется в ElvUI и других аддонах на Sirus)
+    -- Это позволяет видеть роли других игроков, даже если сервер их не передает.
+    local LibStub = _G.LibStub
+    local LGT = LibStub and LibStub("LibGroupTalents-1.0", true)
+    if LGT then
+        local role = LGT:GetUnitRole(unit)
+        if role == "healer" then return true end
+        if role and role ~= "unknown" then return false end
     end
 
     return false
@@ -146,19 +137,23 @@ end
 UpdateMana = function()
     local visibility = SimpleHealerManaDB and SimpleHealerManaDB.visibility or
                            "group"
+    local inGroup = (GetNumRaidMembers() > 0) or (GetNumPartyMembers() > 0)
 
     if (SimpleHealerManaDB and SimpleHealerManaDB.disabled) or
-        (visibility == "group" and not IsInGroup()) then
+        (visibility == "group" and not inGroup) then
         for _, row in ipairs(rows) do row:Hide() end
         return
     end
 
+    -- Принудительно скрываем все строки перед отрисовкой нового списка
+    for _, row in ipairs(rows) do row:Hide() end
+
     local units = {}
-    if IsInRaid() then
+    if GetNumRaidMembers() > 0 then
         for i = 1, GetNumRaidMembers() do
             table.insert(units, "raid" .. i)
         end
-    elseif IsInGroup() then
+    elseif GetNumPartyMembers() > 0 then
         for i = 1, GetNumPartyMembers() do
             table.insert(units, "party" .. i)
         end

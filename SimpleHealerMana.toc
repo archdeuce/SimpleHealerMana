@@ -1,0 +1,8 @@
+## Interface: 30300
+## Title: SimpleHealerMana
+## Notes: Отображает ману хилов группы/рейда (Sirus 3.3.5)
+## Author: archdeuce
+## Version: 1.0
+## SavedVariables: SimpleHealerManaDB
+
+SimpleHealerMana.lua

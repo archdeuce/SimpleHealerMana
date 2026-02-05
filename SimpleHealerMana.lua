@@ -1,19 +1,23 @@
 local frame = CreateFrame("Frame", "SimpleHealerManaFrame", UIParent)
+local LSM = LibStub and LibStub("LibSharedMedia-3.0", true)
+
+-- Регистрация наших звуков в LSM, если она доступна
+if LSM then
+    LSM:Register("sound", "SHM: Beware",
+                 "Interface\\AddOns\\SimpleHealerMana\\Sounds\\beware.ogg")
+    LSM:Register("sound", "SHM: Air Horn",
+                 "Interface\\AddOns\\SimpleHealerMana\\Sounds\\AirHorn.ogg")
+    LSM:Register("sound", "SHM: Alarm",
+                 "Interface\\AddOns\\SimpleHealerMana\\Sounds\\alarm1.wav")
+    LSM:Register("sound", "PvP Flag", "Sound\\Spells\\PVPFlagTaken.wav")
+    LSM:Register("sound", "Level Up", "Sound\\Interface\\LevelUp.wav")
+end
 local UpdateMana -- Предварительное объявление для использования в скриптах выше
 frame:SetSize(200, 100)
 frame:SetPoint("CENTER", UIParent, "CENTER", 100, -100)
 frame:SetMovable(true)
 
 frame:SetFrameStrata("BACKGROUND")
-
--- Невидимая область для обнаружения аддона при наведении (увеличенная)
-local invisibleFrame = CreateFrame("Frame", nil, frame)
-invisibleFrame:SetSize(220, 120)
-invisibleFrame:SetPoint("CENTER", frame, "CENTER", 0, 0)
-invisibleFrame:EnableMouse(true)
-invisibleFrame:SetFrameLevel(frame:GetFrameLevel() + 1)
-invisibleFrame:SetScript("OnEnter", function() UpdateMana() end)
-invisibleFrame:SetScript("OnLeave", function() UpdateMana() end)
 
 -- Создаем скрытую кнопку для перетаскивания (как в Decursive)
 local dragHandle = CreateFrame("Button", nil, frame)
@@ -67,6 +71,24 @@ dragHandle:SetScript("OnDragStop", function(self)
     SimpleHealerManaDB.y = yOfs
 end)
 
+-- Невидимая область для обнаружения аддона при наведении (увеличенная)
+local invisibleFrame = CreateFrame("Frame", nil, frame)
+invisibleFrame:SetSize(220, 120)
+invisibleFrame:SetPoint("CENTER", frame, "CENTER", 0, 0)
+invisibleFrame:EnableMouse(true)
+invisibleFrame:SetFrameLevel(frame:GetFrameLevel() + 1)
+local invTex = invisibleFrame:CreateTexture(nil, "BACKGROUND")
+invTex:SetAllPoints()
+invTex:SetTexture(0, 0, 0, 0.01) -- Почти прозрачная, но делает фрейм "осязаемым" для мыши
+invisibleFrame:SetScript("OnEnter", function()
+    dragHandle:SetAlpha(1)
+    UpdateMana()
+end)
+invisibleFrame:SetScript("OnLeave", function()
+    if not dragHandle.isLocked then dragHandle:SetAlpha(0) end
+    UpdateMana()
+end)
+
 -- Команда для поиска аддона
 SLASH_SIMPLEHEALERMANA1 = "/shm"
 SlashCmdList["SIMPLEHEALERMANA"] = function(msg)
@@ -74,7 +96,7 @@ SlashCmdList["SIMPLEHEALERMANA"] = function(msg)
         dragHandle:SetAlpha(1)
         dragHandle.isLocked = true
         print(
-            "|cff00ff00SHM:|r Хандл подсвечен. Зажмите Alt для перемещения. Введите /shm снова, чтобы скрыть.")
+            "[SimpleHealerMana]: Хандл подсвечен. Зажмите Alt для перемещения. Введите /shm снова, чтобы скрыть.")
     else
         dragHandle:SetAlpha(0)
         dragHandle.isLocked = false
@@ -82,6 +104,8 @@ SlashCmdList["SIMPLEHEALERMANA"] = function(msg)
 end
 
 local rows = {}
+local lastAlerts = {} -- Для отслеживания времени последнего уведомления (по unit)
+local alertTimer = 0 -- Для интервала проверки
 
 -- Функция создания новой строки текста
 local function CreateRow(i)
@@ -134,25 +158,37 @@ local function IsHealer(unit)
 end
 
 -- Функция поиска хилов и обновления данных
+-- Функция поиска хилов и обновления данных
 UpdateMana = function()
-    local visibility = SimpleHealerManaDB and SimpleHealerManaDB.visibility or
-                           "group"
+    local db = SimpleHealerManaDB
+    if not db then return end
 
-    -- Если открыто окно настроек, используем значение из UI для предпросмотра
+    local visibility = db.visibility or "group"
+    local alertMode = db.alertMode or "off"
+    local alertThreshold = db.alertThreshold or 30
+    local alertInterval = db.alertInterval or 30
+    local alertMsg = db.alertMsg or "off"
+    local alertSound = db.alertSound or "None"
+
+    -- Если открыто окно настроек, используем значения из UI для предпросмотра
     if SimpleHealerManaOptionsPanel and SimpleHealerManaOptionsPanel:IsVisible() then
-        local selectedID = UIDropDownMenu_GetSelectedID(
-                               SimpleHealerManaVisibilityDropdown)
-        if selectedID == 1 then
-            visibility = "always"
-        elseif selectedID == 2 then
-            visibility = "group"
-        end
+        visibility = UIDropDownMenu_GetSelectedValue(
+                         SimpleHealerManaVisibilityDropdown) or visibility
+        alertMode = UIDropDownMenu_GetSelectedValue(SHMAlertMode) or alertMode
+        alertThreshold = UIDropDownMenu_GetSelectedValue(SHMAlertThreshold) or
+                             alertThreshold
+        alertInterval = UIDropDownMenu_GetSelectedValue(SHMAlertInterval) or
+                            alertInterval
+        alertMsg = UIDropDownMenu_GetSelectedValue(SHMAlertMsg) or alertMsg
+        alertSound = UIDropDownMenu_GetSelectedValue(SHMAlertSound) or
+                         alertSound
     end
 
     local inGroup = (GetNumRaidMembers() > 0) or (GetNumPartyMembers() > 0)
+    local isHovered = MouseIsOver(invisibleFrame) or (dragHandle:GetAlpha() > 0)
 
-    if (SimpleHealerManaDB and SimpleHealerManaDB.disabled) or
-        (visibility == "group" and not inGroup) then
+    -- Если аддон выключен ИЛИ выставлен режим "В группе" и мы не в группе (и при этом не навели мышкой)
+    if db.disabled or (visibility == "group" and not inGroup and not isHovered) then
         for _, row in ipairs(rows) do row:Hide() end
         return
     end
@@ -200,16 +236,16 @@ UpdateMana = function()
 
                 if bName == "Питье" or bName ==
                     "Восполнение маны" then
-                    hasDrink = true;
+                    hasDrink = true
                     drinkIcon = icon
                 elseif bName == "Озарение" then
-                    hasInerv = true;
+                    hasInerv = true
                     inervIcon = icon
                 elseif bName == "Святая клятва" then
-                    hasPlea = true;
+                    hasPlea = true
                     pleaIcon = icon
                 elseif bName == "Гимн надежды" then
-                    hasHymn = true;
+                    hasHymn = true
                     hymnIcon = icon
                 end
             end
@@ -241,18 +277,88 @@ UpdateMana = function()
         end
     end
 
-    -- Если включен режим "Всегда", показываем заполнитель при наведении на область аддона или квадратик
-    local isHovered = dragHandle:IsMouseOver() or
-                          (invisibleFrame and invisibleFrame:IsMouseOver())
-    if visibility == "always" and healerCount == 0 and
-        (isHovered or dragHandle.isLocked) then
-        healerCount = 1
-        if not rows[1] then rows[1] = CreateRow(1) end
-        rows[1]:SetText("|cffFFD100Ожидание хилов...|r")
-        rows[1]:Show()
-        dragHandle:SetAlpha(1) -- Также подсвечиваем квадратик для удобства
-    elseif healerCount == 0 and not dragHandle.isLocked then
-        dragHandle:SetAlpha(0)
+    -- Возвращаем сообщение об ожидании только при наведении, если хилов нет
+    if healerCount == 0 then
+        if MouseIsOver(invisibleFrame) or (dragHandle:GetAlpha() > 0) then
+            if not rows[1] then rows[1] = CreateRow(1) end
+            rows[1]:SetText("|cffffff00Ожидание хилов...|r")
+            rows[1]:Show()
+            healerCount = 1
+            -- Принудительно включаем хандл для мгновенной реакции
+            if MouseIsOver(invisibleFrame) then
+                dragHandle:SetAlpha(1)
+            end
+        end
+    end
+
+    -- Система уведомлений
+    if alertMode ~= "off" then
+        local inCombat = UnitAffectingCombat("player")
+        if alertMode == "always" or (alertMode == "combat" and inCombat) then
+            for _, unit in ipairs(units) do
+                if IsHealer(unit) then
+                    local maxPower = UnitPowerMax(unit)
+                    if maxPower > 0 then
+                        local mana = (UnitPower(unit) / maxPower) * 100
+                        local name = UnitName(unit)
+
+                        if mana <= alertThreshold then
+                            local canAlert = false
+                            if alertInterval == "off" then
+                                if not lastAlerts[name] then
+                                    canAlert = true
+                                end
+                            else
+                                if not lastAlerts[name] or
+                                    (GetTime() - lastAlerts[name] >
+                                        alertInterval) then
+                                    canAlert = true
+                                end
+                            end
+
+                            if canAlert then
+                                lastAlerts[name] = GetTime()
+                                if alertSound and alertSound ~= "None" then
+                                    local path = alertSound
+                                    if LSM then
+                                        path =
+                                            LSM:Fetch("sound", alertSound) or
+                                                alertSound
+                                    end
+                                    PlaySoundFile(path, "Master")
+                                end
+
+                                local _, class = UnitClass(unit)
+                                local color =
+                                    RAID_CLASS_COLORS[class] or
+                                        {r = 1, g = 1, b = 1}
+                                -- Берем системные цвета из массива RAID_CLASS_COLORS
+                                local r, g, b = math.floor(color.r * 255),
+                                                math.floor(color.g * 255),
+                                                math.floor(color.b * 255)
+                                local msg = string.format(
+                                                "|cff00ccffУ игрока |cff%02x%02x%02x%s|cff00ccff мало маны (|cffffffff%d%%|cff00ccff)!|r",
+                                                r, g, b, name, math.floor(mana))
+
+                                if alertMsg == "chat" then
+                                    DEFAULT_CHAT_FRAME:AddMessage(
+                                        "|cff00ccff[SHM]:|r " .. msg)
+                                elseif alertMsg == "center" then
+                                    RaidNotice_AddMessage(RaidWarningFrame, msg,
+                                                          ChatTypeInfo["RAID_WARNING"])
+                                end
+                            end
+                        else
+                            if mana > (alertThreshold + 20) then
+                                if alertInterval == "off" then
+                                    lastAlerts[name] = nil
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
     end
 
     for i = healerCount + 1, #rows do rows[i]:Hide() end
@@ -343,6 +449,69 @@ local function CreateMinimapButton()
     UpdatePosition()
 end
 
+-- Хелпер для создания выпадающих списков
+local function CreateLabeledDropdown(parent, labelText, name, width, options,
+                                     point, relative, x, y, onSelect, isSound)
+    local label = parent:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    label:SetPoint(point, relative, point, x, y)
+    label:SetText(labelText)
+
+    local dropdown =
+        CreateFrame("Frame", name, parent, "UIDropDownMenuTemplate")
+    dropdown:SetPoint("LEFT", label, "LEFT", 200, -2)
+    UIDropDownMenu_SetWidth(dropdown, width)
+
+    UIDropDownMenu_Initialize(dropdown, function(self)
+        for i, opt in ipairs(options) do
+            local info = UIDropDownMenu_CreateInfo()
+            info.text = opt.text
+            info.value = opt.value
+            info.func = function(button)
+                if isSound then
+                    -- Проверка: кликнули по динамику в начале текста
+                    local mouseX = GetCursorPosition()
+                    local scale = button:GetEffectiveScale()
+                    local btnLeft = button:GetLeft() * scale
+                    local clickX = mouseX - btnLeft
+
+                    -- Динамик стоит первым (20 пикселей) + отступ. 
+                    -- Зона превью примерно до 55 пикселей.
+                    if clickX < (55 * scale) then
+                        if opt.value ~= "None" then
+                            local soundPath = opt.value
+                            if LSM then
+                                soundPath =
+                                    LSM:Fetch("sound", opt.value) or opt.value
+                            end
+                            PlaySoundFile(soundPath, "Master")
+                        end
+                        return -- Не закрываем меню и не выбираем
+                    end
+                end
+
+                UIDropDownMenu_SetSelectedValue(dropdown, opt.value)
+                UIDropDownMenu_SetText(dropdown, opt.text)
+                UpdateMana()
+                if onSelect then onSelect(opt.value) end
+                CloseDropDownMenus()
+            end
+            info.notCheckable = true
+            info.keepShownOnClick = isSound
+            UIDropDownMenu_AddButton(info)
+        end
+    end)
+
+    -- Выравнивание текста в самом выпадающем списке (когда он закрыт)
+    local text = _G[name .. "Text"]
+    if text then
+        text:ClearAllPoints()
+        text:SetPoint("LEFT", dropdown, "LEFT", 25, 3)
+        text:SetJustifyH("LEFT")
+    end
+
+    return dropdown, label
+end
+
 -- Настройки в интерфейсе
 local function CreateOptions()
     local panel = CreateFrame("Frame", "SimpleHealerManaOptionsPanel", UIParent)
@@ -350,108 +519,266 @@ local function CreateOptions()
 
     local title = panel:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
     title:SetPoint("TOPLEFT", 16, -16)
-    title:SetText("SimpleHealerMana Настройки")
+    title:SetText("SimpleHealerMana")
 
-    -- Выпадающий список "Отображение"
-    local dropdownLabel = panel:CreateFontString(nil, "ARTWORK",
-                                                 "GameFontHighlight")
-    dropdownLabel:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -30)
-    dropdownLabel:SetText("Отображение:")
+    -- Заголовок отображения
+    local displayTitle =
+        panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    displayTitle:SetPoint("TOPLEFT", 16, -50)
+    displayTitle:SetText("Настройки отображения")
 
-    local dropdown = CreateFrame("Frame", "SimpleHealerManaVisibilityDropdown",
-                                 panel, "UIDropDownMenuTemplate")
-    dropdown:SetPoint("LEFT", dropdownLabel, "RIGHT", 10, -2)
-    UIDropDownMenu_SetWidth(dropdown, 120)
+    -- 1. Видимость
+    local visibilityDropdown = CreateLabeledDropdown(panel,
+                                                     "Видимость:",
+                                                     "SimpleHealerManaVisibilityDropdown",
+                                                     120, {
+        {text = "Всегда", value = "always"},
+        {text = "В группе", value = "group"}
+    }, "TOPLEFT", panel, 20, -80)
 
-    -- Слайдер масштаба (объявляем заранее для использования в колбэках)
+    -- 2. Масштаб
+    local scaleLabel = panel:CreateFontString(nil, "ARTWORK",
+                                              "GameFontHighlight")
+    scaleLabel:SetPoint("TOPLEFT", panel, "TOPLEFT", 20, -115)
+    scaleLabel:SetText("Масштаб:")
+
     local scaleSlider = CreateFrame("Slider", "SimpleHealerManaScaleSlider",
                                     panel, "OptionsSliderTemplate")
+    scaleSlider:SetPoint("LEFT", scaleLabel, "LEFT", 218, 0)
+    scaleSlider:SetMinMaxValues(0.5, 2.0)
+    scaleSlider:SetValueStep(0.05)
+    scaleSlider:SetWidth(150)
+    _G[scaleSlider:GetName() .. "Low"]:SetText("0.5")
+    _G[scaleSlider:GetName() .. "High"]:SetText("2.0")
+    scaleSlider:SetScript("OnValueChanged", function(self, value)
+        value = math.floor(value * 20 + 0.5) / 20
+        frame:SetScale(value)
+        _G[self:GetName() .. "Text"]:SetText(string.format("%.2f", value))
+    end)
 
-    local function OnVisibilityClick(self)
-        UIDropDownMenu_SetSelectedID(dropdown, self:GetID())
-        UpdateMana() -- Предпросмотр
-    end
-
-    local function Initialize(self, level)
-        local info = UIDropDownMenu_CreateInfo()
-        info.func = OnVisibilityClick
-
-        info.text = "Всегда"
-        info.checked = (UIDropDownMenu_GetSelectedID(dropdown) == 1)
-        UIDropDownMenu_AddButton(info)
-
-        info.text = "В группе"
-        info.checked = (UIDropDownMenu_GetSelectedID(dropdown) == 2)
-        UIDropDownMenu_AddButton(info)
-    end
-
-    UIDropDownMenu_Initialize(dropdown, Initialize)
-
-    -- Кнопка "Показать позицию"
+    -- 3. Кнопка позиции
     local showPosBtn =
         CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
-    showPosBtn:SetSize(160, 26)
-    showPosBtn:SetPoint("TOPLEFT", dropdownLabel, "BOTTOMLEFT", 0, -20)
-    showPosBtn:SetText(dragHandle.isLocked and "Скрыть позицию" or
-                           "Показать позицию")
-
-    showPosBtn:SetScript("OnClick", function()
+    showPosBtn:SetSize(140, 24)
+    showPosBtn:SetPoint("TOPLEFT", panel, "TOPLEFT", 20, -150)
+    showPosBtn:SetText("Показать позицию")
+    showPosBtn:SetScript("OnClick", function(self)
         if dragHandle:GetAlpha() == 0 then
             dragHandle:SetAlpha(1)
             dragHandle.isLocked = true
-            showPosBtn:SetText("Скрыть позицию")
+            self:SetText("Скрыть позицию")
         else
             dragHandle:SetAlpha(0)
             dragHandle.isLocked = false
-            showPosBtn:SetText("Показать позицию")
+            self:SetText("Показать позицию")
         end
         UpdateMana()
     end)
 
-    -- Слайдер масштаба (настройка свойств)
-    local scaleLabel = panel:CreateFontString(nil, "ARTWORK",
-                                              "GameFontHighlight")
-    scaleLabel:SetPoint("TOPLEFT", showPosBtn, "BOTTOMLEFT", 0, -30)
-    scaleLabel:SetText("Масштаб:")
+    -- Заголовок уведомлений
+    local alertTitle = panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    alertTitle:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -200)
+    alertTitle:SetText("Уведомления о мане хилов")
 
-    scaleSlider:SetPoint("TOPLEFT", scaleLabel, "BOTTOMLEFT", 0, -10)
-    scaleSlider:SetMinMaxValues(0.5, 2.0)
-    scaleSlider:SetValueStep(0.05)
-    scaleSlider:SetWidth(200)
+    -- 4. Предупреждение (Режим)
+    local modeDropdown = CreateLabeledDropdown(panel,
+                                               "Предупреждение:",
+                                               "SHMAlertMode", 100, {
+        {text = "Выкл", value = "off"},
+        {text = "В бою", value = "combat"},
+        {text = "Всегда", value = "always"}
+    }, "TOPLEFT", panel, 20, -230)
 
-    _G[scaleSlider:GetName() .. "Low"]:SetText("0.5")
-    _G[scaleSlider:GetName() .. "High"]:SetText("2.0")
+    -- 5. Интервал
+    local intervals = {{text = "Выкл", value = "off"}}
+    for i = 10, 60, 10 do
+        table.insert(intervals, {text = i .. " сек", value = i})
+    end
+    local intervalDropdown = CreateLabeledDropdown(panel,
+                                                   "Интервал уведомлений:",
+                                                   "SHMAlertInterval", 100,
+                                                   intervals, "TOPLEFT", panel,
+                                                   20, -265)
 
-    scaleSlider:SetScript("OnValueChanged", function(self, value)
-        value = math.floor(value * 20 + 0.5) / 20 -- Округление до 0.05
-        frame:SetScale(value) -- Предпросмотр
-        _G[self:GetName() .. "Text"]:SetText(string.format("%.2f", value))
+    -- 6. Порог
+    local thresholds = {}
+    for i = 0, 90, 10 do
+        table.insert(thresholds, {text = i .. "%", value = i})
+    end
+    local thresholdDropdown = CreateLabeledDropdown(panel,
+                                                    "Порог срабатывания:",
+                                                    "SHMAlertThreshold", 70,
+                                                    thresholds, "TOPLEFT",
+                                                    panel, 20, -300)
+
+    -- 7. Сообщение
+    local msgDropdown = CreateLabeledDropdown(panel, "Сообщение:",
+                                              "SHMAlertMsg", 130, {
+        {text = "Выкл", value = "off"},
+        {text = "В чате", value = "chat"},
+        {text = "По центру", value = "center"}
+    }, "TOPLEFT", panel, 20, -335)
+
+    -- 8. Выбор звука
+    local sIcon = "|TInterface\\Common\\VoiceChat-Speaker:18:18:0:0|t  "
+    local sounds = {}
+    table.insert(sounds, {text = "Нет", value = "None"})
+
+    if LSM then
+        -- Если есть LSM, берем список звуков оттуда
+        local lsmSounds = LSM:List("sound")
+        for _, name in ipairs(lsmSounds) do
+            local n = name:lower()
+            if n ~= "none" and n ~= "stop running" then
+                table.insert(sounds, {text = sIcon .. name, value = name})
+            end
+        end
+    else
+        -- Fallback: наш проверенный хардкод
+        local fallback = {
+            {
+                "SHM: Beware",
+                "Interface\\AddOns\\SimpleHealerMana\\Sounds\\beware.ogg"
+            },
+            {
+                "SHM: Air Horn",
+                "Interface\\AddOns\\SimpleHealerMana\\Sounds\\AirHorn.ogg"
+            },
+            {
+                "SHM: Alarm",
+                "Interface\\AddOns\\SimpleHealerMana\\Sounds\\alarm1.wav"
+            }, {"Level Up", "Sound\\Interface\\LevelUp.wav"},
+            {"PvP Flag", "Sound\\Spells\\PVPFlagTaken.wav"},
+            {"PvP Flag Horde", "Sound\\Spells\\PVPFlagTakenHorde.wav"},
+            {"Bell Toll", "Sound\\Doodad\\BellTollHorde.wav"},
+            {"Alarm Clock", "Sound\\Interface\\AlarmClockWarning3.wav"},
+            {"Auction Open", "Sound\\Interface\\AuctionWindowOpen.wav"}
+        }
+        for _, item in ipairs(fallback) do
+            table.insert(sounds, {text = sIcon .. item[1], value = item[2]})
+        end
+    end
+
+    local soundDropdown = CreateLabeledDropdown(panel, "Звук:",
+                                                "SHMAlertSound", 150, sounds,
+                                                "TOPLEFT", panel, 20, -370,
+                                                function(val)
+        local path = val
+        if LSM and val ~= "None" then
+            path = LSM:Fetch("sound", val) or val
+        end
+        if path ~= "None" then PlaySoundFile(path, "Master") end
+    end, true)
+    -- Меню будет закрываться автоматически
+
+    -- Кнопка Теста
+    local testBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    testBtn:SetSize(140, 24)
+    testBtn:SetPoint("TOPLEFT", alertTitle, "TOPLEFT", 0, -210)
+    testBtn:SetText("Тест уведомления")
+    testBtn:SetScript("OnClick", function()
+        local sound = UIDropDownMenu_GetSelectedValue(soundDropdown)
+        local msgType = UIDropDownMenu_GetSelectedValue(SHMAlertMsg)
+
+        -- Звук
+        if sound and sound ~= "None" then
+            local path = sound
+            if LSM then path = LSM:Fetch("sound", sound) or sound end
+            PlaySoundFile(path, "Master")
+        end
+
+        -- Сообщение (выбор случайного цвета класса для разнообразия в тесте)
+        local classes = {}
+        for c in pairs(RAID_CLASS_COLORS) do table.insert(classes, c) end
+        local rndClass = classes[math.random(1, #classes)]
+        local color = RAID_CLASS_COLORS[rndClass]
+        local r, g, b = math.floor(color.r * 255), math.floor(color.g * 255),
+                        math.floor(color.b * 255)
+
+        local msg = string.format(
+                        "|cff00ccffТЕСТОВОЕ: У игрока |cff%02x%02x%02xТЕСТ|cff00ccff мало маны (|cffffffff15%%|cff00ccff)!|r",
+                        r, g, b)
+
+        if msgType == "chat" then
+            DEFAULT_CHAT_FRAME:AddMessage("|cff00ccff[SHM]:|r " .. msg)
+        elseif msgType == "center" then
+            RaidNotice_AddMessage(RaidWarningFrame, msg,
+                                  ChatTypeInfo["RAID_WARNING"])
+        end
     end)
 
-    -- Колбэки панели настроек
+    -- Колбэки
     panel.okay = function(self)
-        SimpleHealerManaDB.visibility =
-            (UIDropDownMenu_GetSelectedID(dropdown) == 1) and "always" or
-                "group"
+        SimpleHealerManaDB.visibility = UIDropDownMenu_GetSelectedValue(
+                                            SimpleHealerManaVisibilityDropdown)
         SimpleHealerManaDB.scale = scaleSlider:GetValue()
+        SimpleHealerManaDB.alertMode = UIDropDownMenu_GetSelectedValue(
+                                           SHMAlertMode)
+        SimpleHealerManaDB.alertInterval =
+            UIDropDownMenu_GetSelectedValue(SHMAlertInterval)
+        SimpleHealerManaDB.alertThreshold =
+            UIDropDownMenu_GetSelectedValue(SHMAlertThreshold)
+        SimpleHealerManaDB.alertMsg = UIDropDownMenu_GetSelectedValue(
+                                          SHMAlertMsg)
+        SimpleHealerManaDB.alertSound = UIDropDownMenu_GetSelectedValue(
+                                            SHMAlertSound)
     end
 
     panel.cancel = function(self)
-        -- Возвращаем всё как было в БД
         frame:SetScale(SimpleHealerManaDB.scale or 1.0)
         UpdateMana()
     end
 
     panel.refresh = function(self)
-        -- Синхронизируем UI с текущей БД
-        local vis = SimpleHealerManaDB.visibility or "group"
-        UIDropDownMenu_SetSelectedID(dropdown, (vis == "always") and 1 or 2)
-        UIDropDownMenu_SetText(dropdown, (vis == "always") and "Всегда" or
+        local db = SimpleHealerManaDB
+        UIDropDownMenu_SetSelectedValue(SimpleHealerManaVisibilityDropdown,
+                                        db.visibility or "group")
+        UIDropDownMenu_SetText(SimpleHealerManaVisibilityDropdown,
+                               (db.visibility == "always") and "Всегда" or
                                    "В группе")
 
-        local scale = SimpleHealerManaDB.scale or 1.0
-        scaleSlider:SetValue(scale)
-        _G[scaleSlider:GetName() .. "Text"]:SetText(string.format("%.2f", scale))
+        scaleSlider:SetValue(db.scale or 1.0)
+
+        UIDropDownMenu_SetSelectedValue(SHMAlertMode, db.alertMode or "off")
+        UIDropDownMenu_SetSelectedValue(SHMAlertInterval, db.alertInterval or 30)
+        UIDropDownMenu_SetSelectedValue(SHMAlertThreshold,
+                                        db.alertThreshold or 30)
+        UIDropDownMenu_SetSelectedValue(SHMAlertMsg, db.alertMsg or "off")
+        UIDropDownMenu_SetSelectedValue(SHMAlertSound, db.alertSound or "None")
+
+        -- Обновление текста в списках
+        local function UpdateText(dd)
+            local val = UIDropDownMenu_GetSelectedValue(dd)
+            UIDropDownMenu_SetText(dd,
+                                   val == "None" and "Нет" or
+                                       (tostring(val) ..
+                                           (type(val) == "number" and
+                                               (dd == thresholdDropdown and "%" or
+                                                   " сек") or "")))
+        end
+        -- (Для краткости просто установим текст вручную для важных)
+        UIDropDownMenu_SetText(SHMAlertMode,
+                               db.alertMode == "off" and "Выкл" or
+                                   (db.alertMode == "combat" and "В бою" or
+                                       "Всегда"))
+        UIDropDownMenu_SetText(SHMAlertInterval,
+                               db.alertInterval == "off" and "Выкл" or
+                                   (db.alertInterval or 30) .. " сек")
+        UIDropDownMenu_SetText(SHMAlertThreshold,
+                               (db.alertThreshold or 30) .. "%")
+        UIDropDownMenu_SetText(SHMAlertMsg,
+                               db.alertMsg == "off" and "Выкл" or
+                                   (db.alertMsg == "chat" and "В чате" or
+                                       "По центру"))
+
+        local soundName = "Нет"
+        for _, s in ipairs(sounds) do
+            if s.value == db.alertSound then
+                soundName = s.text
+                break
+            end
+        end
+        UIDropDownMenu_SetText(SHMAlertSound, soundName)
     end
 
     InterfaceOptions_AddCategory(panel)
@@ -472,6 +799,15 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         SimpleHealerManaDB.disabled = SimpleHealerManaDB.disabled or false
         SimpleHealerManaDB.scale = SimpleHealerManaDB.scale or 1.0
 
+        -- Дефолты уведомлений
+        SimpleHealerManaDB.alertMode = SimpleHealerManaDB.alertMode or "off"
+        SimpleHealerManaDB.alertInterval =
+            SimpleHealerManaDB.alertInterval or "off"
+        SimpleHealerManaDB.alertThreshold =
+            SimpleHealerManaDB.alertThreshold or 0
+        SimpleHealerManaDB.alertMsg = SimpleHealerManaDB.alertMsg or "off"
+        SimpleHealerManaDB.alertSound = SimpleHealerManaDB.alertSound or "None"
+
         if SimpleHealerManaDB.x then
             self:ClearAllPoints()
             self:SetPoint(SimpleHealerManaDB.point, UIParent,
@@ -488,11 +824,11 @@ frame:SetScript("OnEvent", function(self, event, arg1)
     end
 end)
 
--- Принудительное обновление каждые 0.3 секунды для плавности маны
+-- Принудительное обновление каждые 0.05 секунды для моментальной реакции
 local totalElapsed = 0
 frame:SetScript("OnUpdate", function(self, elapsed)
     totalElapsed = totalElapsed + elapsed
-    if totalElapsed > 1 then
+    if totalElapsed > 0.05 then
         UpdateMana()
         totalElapsed = 0
     end

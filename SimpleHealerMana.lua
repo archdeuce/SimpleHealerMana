@@ -165,7 +165,7 @@ UpdateMana = function()
 
     local visibility = db.visibility or "group"
     local alertMode = db.alertMode or "off"
-    local alertThreshold = db.alertThreshold or 30
+    local alertThreshold = db.alertThreshold or 10
     local alertInterval = db.alertInterval or 30
     local alertMsg = db.alertMsg or "off"
     local alertSound = db.alertSound or "None"
@@ -340,19 +340,22 @@ UpdateMana = function()
                                                 "|cff00ccffУ игрока |cff%02x%02x%02x%s|cff00ccff мало маны (|cffffffff%d%%|cff00ccff)!|r",
                                                 r, g, b, name, math.floor(mana))
 
-                                if alertMsg == "chat" then
+                                if alertMsg == "chat" or alertMsg == "all" then
                                     DEFAULT_CHAT_FRAME:AddMessage(
                                         "|cff00ccff[SHM]:|r " .. msg)
-                                elseif alertMsg == "center" then
+                                end
+                                if alertMsg == "center" or alertMsg == "all" then
                                     RaidNotice_AddMessage(RaidWarningFrame, msg,
                                                           ChatTypeInfo["RAID_WARNING"])
                                 end
                             end
                         else
-                            if mana > (alertThreshold + 20) then
-                                if alertInterval == "off" then
-                                    lastAlerts[name] = nil
-                                end
+                            -- Сбрасываем флаг уведомления, если мана поднялась выше порога + 5%
+                            -- (Для порога 90% это будет 95%, для 95% - 100%)
+                            local resetThreshold = math.min(100,
+                                                            alertThreshold + 5)
+                            if mana > resetThreshold then
+                                lastAlerts[name] = nil
                             end
                         end
                     end
@@ -489,8 +492,11 @@ local function CreateLabeledDropdown(parent, labelText, name, width, options,
                     end
                 end
 
+                -- При выборе устанавливаем текст БЕЗ иконки и без длинного пути
+                local cleanText = opt.text:gsub("|T.-|t%s*", "")
+                cleanText = cleanText:match("([^\\/]+)$") or cleanText
                 UIDropDownMenu_SetSelectedValue(dropdown, opt.value)
-                UIDropDownMenu_SetText(dropdown, opt.text)
+                UIDropDownMenu_SetText(dropdown, cleanText)
                 UpdateMana()
                 if onSelect then onSelect(opt.value) end
                 CloseDropDownMenus()
@@ -504,9 +510,9 @@ local function CreateLabeledDropdown(parent, labelText, name, width, options,
     -- Выравнивание текста в самом выпадающем списке (когда он закрыт)
     local text = _G[name .. "Text"]
     if text then
-        text:ClearAllPoints()
-        text:SetPoint("LEFT", dropdown, "LEFT", 25, 3)
         text:SetJustifyH("LEFT")
+        text:ClearAllPoints()
+        text:SetPoint("LEFT", dropdown, "LEFT", 25, 2)
     end
 
     return dropdown, label
@@ -531,7 +537,7 @@ local function CreateOptions()
     local visibilityDropdown = CreateLabeledDropdown(panel,
                                                      "Видимость:",
                                                      "SimpleHealerManaVisibilityDropdown",
-                                                     120, {
+                                                     150, {
         {text = "Всегда", value = "always"},
         {text = "В группе", value = "group"}
     }, "TOPLEFT", panel, 20, -80)
@@ -583,7 +589,7 @@ local function CreateOptions()
     -- 4. Предупреждение (Режим)
     local modeDropdown = CreateLabeledDropdown(panel,
                                                "Предупреждение:",
-                                               "SHMAlertMode", 100, {
+                                               "SHMAlertMode", 150, {
         {text = "Выкл", value = "off"},
         {text = "В бою", value = "combat"},
         {text = "Всегда", value = "always"}
@@ -596,9 +602,16 @@ local function CreateOptions()
     end
     local intervalDropdown = CreateLabeledDropdown(panel,
                                                    "Интервал уведомлений:",
-                                                   "SHMAlertInterval", 100,
+                                                   "SHMAlertInterval", 150,
                                                    intervals, "TOPLEFT", panel,
                                                    20, -265)
+
+    -- 5.5 Напоминать
+    local remindDropdown = CreateLabeledDropdown(panel, "Напоминать:",
+                                                 "SHMAlertRemind", 150, {
+        {text = "Выкл", value = "off"},
+        {text = "После боя", value = "after_combat"}
+    }, "TOPLEFT", panel, 20, -300)
 
     -- 6. Порог
     local thresholds = {}
@@ -607,20 +620,21 @@ local function CreateOptions()
     end
     local thresholdDropdown = CreateLabeledDropdown(panel,
                                                     "Порог срабатывания:",
-                                                    "SHMAlertThreshold", 70,
+                                                    "SHMAlertThreshold", 150,
                                                     thresholds, "TOPLEFT",
-                                                    panel, 20, -300)
+                                                    panel, 20, -335)
 
     -- 7. Сообщение
     local msgDropdown = CreateLabeledDropdown(panel, "Сообщение:",
-                                              "SHMAlertMsg", 130, {
+                                              "SHMAlertMsg", 150, {
         {text = "Выкл", value = "off"},
         {text = "В чате", value = "chat"},
-        {text = "По центру", value = "center"}
-    }, "TOPLEFT", panel, 20, -335)
+        {text = "По центру", value = "center"},
+        {text = "Везде", value = "all"}
+    }, "TOPLEFT", panel, 20, -370)
 
     -- 8. Выбор звука
-    local sIcon = "|TInterface\\Common\\VoiceChat-Speaker:18:18:0:0|t  "
+    local sIcon = "|TInterface\\Common\\VoiceChat-Speaker:16:16:0:0|t  "
     local sounds = {}
     table.insert(sounds, {text = "Нет", value = "None"})
 
@@ -661,7 +675,7 @@ local function CreateOptions()
 
     local soundDropdown = CreateLabeledDropdown(panel, "Звук:",
                                                 "SHMAlertSound", 150, sounds,
-                                                "TOPLEFT", panel, 20, -370,
+                                                "TOPLEFT", panel, 20, -405,
                                                 function(val)
         local path = val
         if LSM and val ~= "None" then
@@ -674,7 +688,7 @@ local function CreateOptions()
     -- Кнопка Теста
     local testBtn = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
     testBtn:SetSize(140, 24)
-    testBtn:SetPoint("TOPLEFT", alertTitle, "TOPLEFT", 0, -210)
+    testBtn:SetPoint("TOPLEFT", alertTitle, "TOPLEFT", 0, -245)
     testBtn:SetText("Тест уведомления")
     testBtn:SetScript("OnClick", function()
         local sound = UIDropDownMenu_GetSelectedValue(soundDropdown)
@@ -699,9 +713,10 @@ local function CreateOptions()
                         "|cff00ccffТЕСТОВОЕ: У игрока |cff%02x%02x%02xТЕСТ|cff00ccff мало маны (|cffffffff15%%|cff00ccff)!|r",
                         r, g, b)
 
-        if msgType == "chat" then
+        if msgType == "chat" or msgType == "all" then
             DEFAULT_CHAT_FRAME:AddMessage("|cff00ccff[SHM]:|r " .. msg)
-        elseif msgType == "center" then
+        end
+        if msgType == "center" or msgType == "all" then
             RaidNotice_AddMessage(RaidWarningFrame, msg,
                                   ChatTypeInfo["RAID_WARNING"])
         end
@@ -716,6 +731,8 @@ local function CreateOptions()
                                            SHMAlertMode)
         SimpleHealerManaDB.alertInterval =
             UIDropDownMenu_GetSelectedValue(SHMAlertInterval)
+        SimpleHealerManaDB.alertRemind =
+            UIDropDownMenu_GetSelectedValue(SHMAlertRemind)
         SimpleHealerManaDB.alertThreshold =
             UIDropDownMenu_GetSelectedValue(SHMAlertThreshold)
         SimpleHealerManaDB.alertMsg = UIDropDownMenu_GetSelectedValue(
@@ -741,22 +758,13 @@ local function CreateOptions()
 
         UIDropDownMenu_SetSelectedValue(SHMAlertMode, db.alertMode or "off")
         UIDropDownMenu_SetSelectedValue(SHMAlertInterval, db.alertInterval or 30)
+        UIDropDownMenu_SetSelectedValue(SHMAlertRemind, db.alertRemind or "off")
         UIDropDownMenu_SetSelectedValue(SHMAlertThreshold,
-                                        db.alertThreshold or 30)
+                                        db.alertThreshold or 10)
         UIDropDownMenu_SetSelectedValue(SHMAlertMsg, db.alertMsg or "off")
         UIDropDownMenu_SetSelectedValue(SHMAlertSound, db.alertSound or "None")
 
         -- Обновление текста в списках
-        local function UpdateText(dd)
-            local val = UIDropDownMenu_GetSelectedValue(dd)
-            UIDropDownMenu_SetText(dd,
-                                   val == "None" and "Нет" or
-                                       (tostring(val) ..
-                                           (type(val) == "number" and
-                                               (dd == thresholdDropdown and "%" or
-                                                   " сек") or "")))
-        end
-        -- (Для краткости просто установим текст вручную для важных)
         UIDropDownMenu_SetText(SHMAlertMode,
                                db.alertMode == "off" and "Выкл" or
                                    (db.alertMode == "combat" and "В бою" or
@@ -764,19 +772,22 @@ local function CreateOptions()
         UIDropDownMenu_SetText(SHMAlertInterval,
                                db.alertInterval == "off" and "Выкл" or
                                    (db.alertInterval or 30) .. " сек")
+        UIDropDownMenu_SetText(SHMAlertRemind, db.alertRemind == "off" and
+                                   "Выкл" or "После боя")
         UIDropDownMenu_SetText(SHMAlertThreshold,
-                               (db.alertThreshold or 30) .. "%")
+                               (db.alertThreshold or 10) .. "%")
         UIDropDownMenu_SetText(SHMAlertMsg,
                                db.alertMsg == "off" and "Выкл" or
                                    (db.alertMsg == "chat" and "В чате" or
-                                       "По центру"))
+                                       (db.alertMsg == "center" and
+                                           "По центру" or "Везде")))
 
+        -- Поиск имени звука (чистое название без иконки)
         local soundName = "Нет"
-        for _, s in ipairs(sounds) do
-            if s.value == db.alertSound then
-                soundName = s.text
-                break
-            end
+        if db.alertSound and db.alertSound ~= "None" then
+            -- Если это путь к файлу, берем только имя файла
+            soundName = tostring(db.alertSound):match("([^\\/]+)$") or
+                            tostring(db.alertSound)
         end
         UIDropDownMenu_SetText(SHMAlertSound, soundName)
     end
@@ -790,9 +801,72 @@ frame:RegisterEvent("UNIT_AURA")
 frame:RegisterEvent("PARTY_MEMBERS_CHANGED")
 frame:RegisterEvent("RAID_ROSTER_UPDATE")
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+frame:RegisterEvent("PLAYER_REGEN_ENABLED")
 frame:RegisterEvent("ADDON_LOADED")
 
 frame:SetScript("OnEvent", function(self, event, arg1)
+    if event == "PLAYER_REGEN_ENABLED" then
+        if SimpleHealerManaDB and SimpleHealerManaDB.alertRemind ==
+            "after_combat" then
+            local units = {}
+            if GetNumRaidMembers() > 0 then
+                for i = 1, GetNumRaidMembers() do
+                    table.insert(units, "raid" .. i)
+                end
+            elseif GetNumPartyMembers() > 0 then
+                for i = 1, GetNumPartyMembers() do
+                    table.insert(units, "party" .. i)
+                end
+                table.insert(units, "player")
+            else
+                table.insert(units, "player")
+            end
+
+            local threshold = SimpleHealerManaDB.alertThreshold or 30
+            for _, unit in ipairs(units) do
+                if IsHealer(unit) then
+                    local maxPower = UnitPowerMax(unit)
+                    if maxPower > 0 then
+                        local mana = (UnitPower(unit) / maxPower) * 100
+                        if mana <= threshold then
+                            local name = UnitName(unit)
+                            local _, class = UnitClass(unit)
+                            local color =
+                                RAID_CLASS_COLORS[class] or
+                                    {r = 1, g = 1, b = 1}
+                            local r, g, b = math.floor(color.r * 255),
+                                            math.floor(color.g * 255),
+                                            math.floor(color.b * 255)
+                            local msg = string.format(
+                                            "|cff00ccffУ игрока |cff%02x%02x%02x%s|cff00ccff мало маны (|cffffffff%d%%|cff00ccff)!|r",
+                                            r, g, b, name, math.floor(mana))
+
+                            if SimpleHealerManaDB.alertSound and
+                                SimpleHealerManaDB.alertSound ~= "None" then
+                                local path = SimpleHealerManaDB.alertSound
+                                if LSM then
+                                    path = LSM:Fetch("sound", path) or path
+                                end
+                                PlaySoundFile(path, "Master")
+                            end
+
+                            if SimpleHealerManaDB.alertMsg == "chat" or
+                                SimpleHealerManaDB.alertMsg == "all" then
+                                DEFAULT_CHAT_FRAME:AddMessage(
+                                    "|cff00ccff[SHM]:|r " .. msg)
+                            end
+                            if SimpleHealerManaDB.alertMsg == "center" or
+                                SimpleHealerManaDB.alertMsg == "all" then
+                                RaidNotice_AddMessage(RaidWarningFrame, msg,
+                                                      ChatTypeInfo["RAID_WARNING"])
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
     if event == "ADDON_LOADED" and arg1 == "SimpleHealerMana" then
         SimpleHealerManaDB = SimpleHealerManaDB or {}
         SimpleHealerManaDB.visibility = SimpleHealerManaDB.visibility or "group"
@@ -803,8 +877,9 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         SimpleHealerManaDB.alertMode = SimpleHealerManaDB.alertMode or "off"
         SimpleHealerManaDB.alertInterval =
             SimpleHealerManaDB.alertInterval or "off"
+        SimpleHealerManaDB.alertRemind = SimpleHealerManaDB.alertRemind or "off"
         SimpleHealerManaDB.alertThreshold =
-            SimpleHealerManaDB.alertThreshold or 0
+            SimpleHealerManaDB.alertThreshold or 10
         SimpleHealerManaDB.alertMsg = SimpleHealerManaDB.alertMsg or "off"
         SimpleHealerManaDB.alertSound = SimpleHealerManaDB.alertSound or "None"
 

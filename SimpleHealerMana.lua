@@ -50,6 +50,7 @@ glow:SetVertexColor(0, 0.6, 1, 0.6) -- Более прозрачное свеч�
 dragHandle:SetAlpha(0)
 
 dragHandle:SetScript("OnEnter", function(self)
+    if SimpleHealerManaDB and SimpleHealerManaDB.disabled then return end
     self:SetAlpha(1)
     UpdateMana()
 end)
@@ -81,6 +82,7 @@ local invTex = invisibleFrame:CreateTexture(nil, "BACKGROUND")
 invTex:SetAllPoints()
 invTex:SetTexture(0, 0, 0, 0.01) -- Почти прозрачная, но делает фрейм "осязаемым" для мыши
 invisibleFrame:SetScript("OnEnter", function()
+    if SimpleHealerManaDB and SimpleHealerManaDB.disabled then return end
     dragHandle:SetAlpha(1)
     UpdateMana()
 end)
@@ -158,7 +160,33 @@ local function IsHealer(unit)
 end
 
 -- Функция поиска хилов и обновления данных
--- Функция поиска хилов и обновления данных
+local lastAlerts = {}
+local lastKnownMana = {} -- Кеш маны: [UnitName] = {cur, max}
+
+-- Умная функция получения маны
+local function GetUnitMana(unit)
+    -- Сначала пробуем получить данные напрямую
+    local max = UnitPowerMax(unit, 0)
+    if max == 0 then return 0, 0 end
+
+    local cur = UnitPower(unit, 0)
+    local name = UnitName(unit)
+
+    -- Если сервер отдает данные (мана > 0) или юнит прямо сейчас использует ману как основной ресурс
+    if cur > 0 or UnitPowerType(unit) == 0 then
+        lastKnownMana[name] = {cur = cur, max = max}
+        return cur, max
+    end
+
+    -- Если данных нет (сервер шлет 0 для формы медведя/кота), берем из памяти
+    if lastKnownMana[name] then
+        return lastKnownMana[name].cur, lastKnownMana[name].max
+    end
+
+    -- Если истории нет (друид зашел в игру сразу в медведе), придется показать 0
+    return 0, max
+end
+
 UpdateMana = function()
     local db = SimpleHealerManaDB
     if not db then return end
@@ -185,7 +213,8 @@ UpdateMana = function()
     end
 
     local inGroup = (GetNumRaidMembers() > 0) or (GetNumPartyMembers() > 0)
-    local isHovered = MouseIsOver(invisibleFrame) or (dragHandle:GetAlpha() > 0)
+    -- Проверка наведения теперь зависит только от прозрачности хандла (который активируется через OnEnter)
+    local isHovered = (dragHandle:GetAlpha() > 0)
 
     -- Если аддон выключен ИЛИ выставлен режим "В группе" и мы не в группе (и при этом не навели мышкой)
     if db.disabled or (visibility == "group" and not inGroup and not isHovered) then
@@ -218,10 +247,10 @@ UpdateMana = function()
                 rows[healerCount] = CreateRow(healerCount)
             end
 
-            local maxPower = UnitPowerMax(unit)
+            local curMana, maxPower = GetUnitMana(unit)
             local mana = 0
             if maxPower > 0 then
-                mana = math.floor((UnitPower(unit) / maxPower) * 100)
+                mana = math.floor((curMana / maxPower) * 100)
             end
 
             local name = UnitName(unit)
@@ -257,7 +286,7 @@ UpdateMana = function()
                                   drinkIcon)
             elseif hasInerv then
                 regenStatus = string.format(
-                                  " |T%s:14:14:0:0|t|cff00ff00Инер|r",
+                                  " |T%s:14:14:0:0|t|cff00ff00Озарение|r",
                                   inervIcon)
             elseif hasPlea then
                 regenStatus = string.format(
@@ -269,25 +298,29 @@ UpdateMana = function()
                                   hymnIcon)
             end
 
-            rows[healerCount]:SetText(string.format(
-                                          "|cff%02x%02x%02x%s|r: %d%s",
-                                          color.r * 255, color.g * 255,
-                                          color.b * 255, name, mana, regenStatus))
+            if UnitIsDeadOrGhost(unit) then
+                rows[healerCount]:SetText(string.format(
+                                              "|cff%02x%02x%02x%s|r: |TInterface\\TargetingFrame\\UI-TargetingFrame-Skull:14:14:0:0|t |cffFF7F7FМертв|r",
+                                              color.r * 255, color.g * 255,
+                                              color.b * 255, name))
+            else
+                rows[healerCount]:SetText(string.format(
+                                              "|cff%02x%02x%02x%s|r: %d%s",
+                                              color.r * 255, color.g * 255,
+                                              color.b * 255, name, mana,
+                                              regenStatus))
+            end
             rows[healerCount]:Show()
         end
     end
 
-    -- Возвращаем сообщение об ожидании только при наведении, если хилов нет
+    -- Возвращаем сообщение об ожидании только при наведении (если хандл активен), если хилов нет
     if healerCount == 0 then
-        if MouseIsOver(invisibleFrame) or (dragHandle:GetAlpha() > 0) then
+        if dragHandle:GetAlpha() > 0 then
             if not rows[1] then rows[1] = CreateRow(1) end
             rows[1]:SetText("|cffffff00Ожидание хилов...|r")
             rows[1]:Show()
             healerCount = 1
-            -- Принудительно включаем хандл для мгновенной реакции
-            if MouseIsOver(invisibleFrame) then
-                dragHandle:SetAlpha(1)
-            end
         end
     end
 
@@ -296,10 +329,10 @@ UpdateMana = function()
         local inCombat = UnitAffectingCombat("player")
         if alertMode == "always" or (alertMode == "combat" and inCombat) then
             for _, unit in ipairs(units) do
-                if IsHealer(unit) then
-                    local maxPower = UnitPowerMax(unit)
+                if IsHealer(unit) and not UnitIsDeadOrGhost(unit) then
+                    local curMana, maxPower = GetUnitMana(unit)
                     if maxPower > 0 then
-                        local mana = (UnitPower(unit) / maxPower) * 100
+                        local mana = (curMana / maxPower) * 100
                         local name = UnitName(unit)
 
                         if mana <= alertThreshold then
@@ -531,7 +564,7 @@ local function CreateOptions()
     local displayTitle =
         panel:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     displayTitle:SetPoint("TOPLEFT", 16, -50)
-    displayTitle:SetText("Настройки отображения")
+    displayTitle:SetText("Настройки фрейма")
 
     -- 1. Видимость
     local visibilityDropdown = CreateLabeledDropdown(panel,
@@ -804,6 +837,8 @@ end
 
 -- События для обновления
 frame:RegisterEvent("UNIT_POWER")
+frame:RegisterEvent("UNIT_MAXPOWER")
+frame:RegisterEvent("UNIT_DISPLAYPOWER")
 frame:RegisterEvent("UNIT_AURA")
 frame:RegisterEvent("PARTY_MEMBERS_CHANGED")
 frame:RegisterEvent("RAID_ROSTER_UPDATE")
@@ -840,9 +875,9 @@ frame:SetScript("OnEvent", function(self, event, arg1)
                 local threshold = SimpleHealerManaDB.alertThreshold or 10
                 for _, unit in ipairs(units) do
                     if IsHealer(unit) then
-                        local maxPower = UnitPowerMax(unit)
+                        local curMana, maxPower = GetUnitMana(unit)
                         if maxPower > 0 then
-                            local mana = (UnitPower(unit) / maxPower) * 100
+                            local mana = (curMana / maxPower) * 100
                             if mana <= threshold then
                                 local name = UnitName(unit)
                                 local _, class = UnitClass(unit)
@@ -909,9 +944,9 @@ frame:SetScript("OnEvent", function(self, event, arg1)
             local threshold = SimpleHealerManaDB.alertThreshold or 30
             for _, unit in ipairs(units) do
                 if IsHealer(unit) then
-                    local maxPower = UnitPowerMax(unit)
+                    local curMana, maxPower = GetUnitMana(unit)
                     if maxPower > 0 then
-                        local mana = (UnitPower(unit) / maxPower) * 100
+                        local mana = (curMana / maxPower) * 100
                         if mana <= threshold then
                             local name = UnitName(unit)
                             local _, class = UnitClass(unit)

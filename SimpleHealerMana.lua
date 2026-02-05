@@ -419,11 +419,11 @@ local function CreateMinimapButton()
             if SimpleHealerManaDB.disabled then
                 icon:SetVertexColor(0.4, 0.4, 0.4) -- Серый цвет
                 print(
-                    "|cffFFFF00[SimpleHealerMana]:|r |cffFF7F7FОтображение отключено.|r")
+                    "|cffFFFF00[SimpleHealerMana]:|r |cffFF7F7FОтключен.|r")
             else
                 icon:SetVertexColor(1, 1, 1) -- Обычный цвет
                 print(
-                    "|cffFFFF00[SimpleHealerMana]:|r |cff7FFF7FОтображение включено.|r")
+                    "|cffFFFF00[SimpleHealerMana]:|r |cff7FFF7FВключен.|r")
             end
             UpdateMana()
         elseif button == "RightButton" then
@@ -610,7 +610,9 @@ local function CreateOptions()
     local remindDropdown = CreateLabeledDropdown(panel, "Напоминать:",
                                                  "SHMAlertRemind", 150, {
         {text = "Выкл", value = "off"},
-        {text = "После боя", value = "after_combat"}
+        {text = "После боя", value = "after_combat"},
+        {text = "В начале боя", value = "on_pull"},
+        {text = "Всегда", value = "always"}
     }, "TOPLEFT", panel, 20, -300)
 
     -- 6. Порог
@@ -772,8 +774,13 @@ local function CreateOptions()
         UIDropDownMenu_SetText(SHMAlertInterval,
                                db.alertInterval == "off" and "Выкл" or
                                    (db.alertInterval or 30) .. " сек")
-        UIDropDownMenu_SetText(SHMAlertRemind, db.alertRemind == "off" and
-                                   "Выкл" or "После боя")
+        UIDropDownMenu_SetText(SHMAlertRemind,
+                               db.alertRemind == "off" and "Выкл" or
+                                   (db.alertRemind == "after_combat" and
+                                       "После боя" or
+                                       (db.alertRemind == "on_pull" and
+                                           "В начале боя" or
+                                           "Всегда")))
         UIDropDownMenu_SetText(SHMAlertThreshold,
                                (db.alertThreshold or 10) .. "%")
         UIDropDownMenu_SetText(SHMAlertMsg,
@@ -802,12 +809,89 @@ frame:RegisterEvent("PARTY_MEMBERS_CHANGED")
 frame:RegisterEvent("RAID_ROSTER_UPDATE")
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 frame:RegisterEvent("PLAYER_REGEN_ENABLED")
+frame:RegisterEvent("PLAYER_REGEN_DISABLED")
 frame:RegisterEvent("ADDON_LOADED")
 
 frame:SetScript("OnEvent", function(self, event, arg1)
+    if event == "PLAYER_REGEN_DISABLED" then
+        if SimpleHealerManaDB and not SimpleHealerManaDB.disabled then
+            -- Если включено напоминание "В начале боя" или "Всегда"
+            if SimpleHealerManaDB.alertRemind == "on_pull" or
+                SimpleHealerManaDB.alertRemind == "always" then
+
+                -- Сбрасываем историю для чистоты эксперимента
+                lastAlerts = {}
+
+                -- Принудительная проверка маны (как в main loop, но одноразово)
+                local units = {}
+                if GetNumRaidMembers() > 0 then
+                    for i = 1, GetNumRaidMembers() do
+                        table.insert(units, "raid" .. i)
+                    end
+                elseif GetNumPartyMembers() > 0 then
+                    for i = 1, GetNumPartyMembers() do
+                        table.insert(units, "party" .. i)
+                    end
+                    table.insert(units, "player")
+                else
+                    table.insert(units, "player")
+                end
+
+                local threshold = SimpleHealerManaDB.alertThreshold or 10
+                for _, unit in ipairs(units) do
+                    if IsHealer(unit) then
+                        local maxPower = UnitPowerMax(unit)
+                        if maxPower > 0 then
+                            local mana = (UnitPower(unit) / maxPower) * 100
+                            if mana <= threshold then
+                                local name = UnitName(unit)
+                                local _, class = UnitClass(unit)
+                                local color =
+                                    RAID_CLASS_COLORS[class] or
+                                        {r = 1, g = 1, b = 1}
+                                local r, g, b = math.floor(color.r * 255),
+                                                math.floor(color.g * 255),
+                                                math.floor(color.b * 255)
+                                local msg = string.format(
+                                                "|cff00ccffУ игрока |cff%02x%02x%02x%s|cff00ccff мало маны (|cffffffff%d%%|cff00ccff)!|r",
+                                                r, g, b, name, math.floor(mana))
+
+                                if SimpleHealerManaDB.alertSound and
+                                    SimpleHealerManaDB.alertSound ~= "None" then
+                                    local path = SimpleHealerManaDB.alertSound
+                                    if LSM then
+                                        path = LSM:Fetch("sound", path) or path
+                                    end
+                                    PlaySoundFile(path, "Master")
+                                end
+
+                                if SimpleHealerManaDB.alertMsg == "chat" or
+                                    SimpleHealerManaDB.alertMsg == "all" then
+                                    DEFAULT_CHAT_FRAME:AddMessage(
+                                        "|cff00ccff[SHM]:|r " .. msg)
+                                end
+                                if SimpleHealerManaDB.alertMsg == "center" or
+                                    SimpleHealerManaDB.alertMsg == "all" then
+                                    RaidNotice_AddMessage(RaidWarningFrame, msg,
+                                                          ChatTypeInfo["RAID_WARNING"])
+                                end
+                            end
+                        end
+                    end
+                end
+            elseif SimpleHealerManaDB.alertMode == "combat" or
+                SimpleHealerManaDB.alertMode == "always" then
+                -- Если напоминалка выключена, но включен основной режим - просто сбрасываем историю
+                lastAlerts = {}
+            end
+        end
+        UpdateMana()
+    end
+
     if event == "PLAYER_REGEN_ENABLED" then
-        if SimpleHealerManaDB and SimpleHealerManaDB.alertRemind ==
-            "after_combat" then
+        if SimpleHealerManaDB and not SimpleHealerManaDB.disabled and
+            (SimpleHealerManaDB.alertRemind == "after_combat" or
+                SimpleHealerManaDB.alertRemind == "always") then
             local units = {}
             if GetNumRaidMembers() > 0 then
                 for i = 1, GetNumRaidMembers() do

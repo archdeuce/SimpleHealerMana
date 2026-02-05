@@ -137,6 +137,18 @@ end
 UpdateMana = function()
     local visibility = SimpleHealerManaDB and SimpleHealerManaDB.visibility or
                            "group"
+
+    -- Если открыто окно настроек, используем значение из UI для предпросмотра
+    if SimpleHealerManaOptionsPanel and SimpleHealerManaOptionsPanel:IsVisible() then
+        local selectedID = UIDropDownMenu_GetSelectedID(
+                               SimpleHealerManaVisibilityDropdown)
+        if selectedID == 1 then
+            visibility = "always"
+        elseif selectedID == 2 then
+            visibility = "group"
+        end
+    end
+
     local inGroup = (GetNumRaidMembers() > 0) or (GetNumPartyMembers() > 0)
 
     if (SimpleHealerManaDB and SimpleHealerManaDB.disabled) or
@@ -351,32 +363,29 @@ local function CreateOptions()
     dropdown:SetPoint("LEFT", dropdownLabel, "RIGHT", 10, -2)
     UIDropDownMenu_SetWidth(dropdown, 120)
 
-    local function OnClick(self)
+    -- Слайдер масштаба (объявляем заранее для использования в колбэках)
+    local scaleSlider = CreateFrame("Slider", "SimpleHealerManaScaleSlider",
+                                    panel, "OptionsSliderTemplate")
+
+    local function OnVisibilityClick(self)
         UIDropDownMenu_SetSelectedID(dropdown, self:GetID())
-        SimpleHealerManaDB.visibility = (self:GetID() == 1) and "always" or
-                                            "group"
-        UpdateMana()
+        UpdateMana() -- Предпросмотр
     end
 
     local function Initialize(self, level)
         local info = UIDropDownMenu_CreateInfo()
-        info.func = OnClick
+        info.func = OnVisibilityClick
 
         info.text = "Всегда"
-        info.checked = (SimpleHealerManaDB.visibility == "always")
+        info.checked = (UIDropDownMenu_GetSelectedID(dropdown) == 1)
         UIDropDownMenu_AddButton(info)
 
         info.text = "В группе"
-        info.checked = (SimpleHealerManaDB.visibility == "group")
+        info.checked = (UIDropDownMenu_GetSelectedID(dropdown) == 2)
         UIDropDownMenu_AddButton(info)
     end
 
     UIDropDownMenu_Initialize(dropdown, Initialize)
-    if SimpleHealerManaDB.visibility == "always" then
-        UIDropDownMenu_SetSelectedID(dropdown, 1)
-    else
-        UIDropDownMenu_SetSelectedID(dropdown, 2)
-    end
 
     -- Кнопка "Показать позицию"
     local showPosBtn =
@@ -396,8 +405,54 @@ local function CreateOptions()
             dragHandle.isLocked = false
             showPosBtn:SetText("Показать позицию")
         end
-        UpdateMana() -- Чтобы показать/скрыть текст "Ожидание"
+        UpdateMana()
     end)
+
+    -- Слайдер масштаба (настройка свойств)
+    local scaleLabel = panel:CreateFontString(nil, "ARTWORK",
+                                              "GameFontHighlight")
+    scaleLabel:SetPoint("TOPLEFT", showPosBtn, "BOTTOMLEFT", 0, -30)
+    scaleLabel:SetText("Масштаб:")
+
+    scaleSlider:SetPoint("TOPLEFT", scaleLabel, "BOTTOMLEFT", 0, -10)
+    scaleSlider:SetMinMaxValues(0.5, 2.0)
+    scaleSlider:SetValueStep(0.05)
+    scaleSlider:SetWidth(200)
+
+    _G[scaleSlider:GetName() .. "Low"]:SetText("0.5")
+    _G[scaleSlider:GetName() .. "High"]:SetText("2.0")
+
+    scaleSlider:SetScript("OnValueChanged", function(self, value)
+        value = math.floor(value * 20 + 0.5) / 20 -- Округление до 0.05
+        frame:SetScale(value) -- Предпросмотр
+        _G[self:GetName() .. "Text"]:SetText(string.format("%.2f", value))
+    end)
+
+    -- Колбэки панели настроек
+    panel.okay = function(self)
+        SimpleHealerManaDB.visibility =
+            (UIDropDownMenu_GetSelectedID(dropdown) == 1) and "always" or
+                "group"
+        SimpleHealerManaDB.scale = scaleSlider:GetValue()
+    end
+
+    panel.cancel = function(self)
+        -- Возвращаем всё как было в БД
+        frame:SetScale(SimpleHealerManaDB.scale or 1.0)
+        UpdateMana()
+    end
+
+    panel.refresh = function(self)
+        -- Синхронизируем UI с текущей БД
+        local vis = SimpleHealerManaDB.visibility or "group"
+        UIDropDownMenu_SetSelectedID(dropdown, (vis == "always") and 1 or 2)
+        UIDropDownMenu_SetText(dropdown, (vis == "always") and "Всегда" or
+                                   "В группе")
+
+        local scale = SimpleHealerManaDB.scale or 1.0
+        scaleSlider:SetValue(scale)
+        _G[scaleSlider:GetName() .. "Text"]:SetText(string.format("%.2f", scale))
+    end
 
     InterfaceOptions_AddCategory(panel)
 end
@@ -415,6 +470,7 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         SimpleHealerManaDB = SimpleHealerManaDB or {}
         SimpleHealerManaDB.visibility = SimpleHealerManaDB.visibility or "group"
         SimpleHealerManaDB.disabled = SimpleHealerManaDB.disabled or false
+        SimpleHealerManaDB.scale = SimpleHealerManaDB.scale or 1.0
 
         if SimpleHealerManaDB.x then
             self:ClearAllPoints()
@@ -422,6 +478,9 @@ frame:SetScript("OnEvent", function(self, event, arg1)
                           SimpleHealerManaDB.relativePoint,
                           SimpleHealerManaDB.x, SimpleHealerManaDB.y)
         end
+
+        self:SetScale(SimpleHealerManaDB.scale)
+
         CreateOptions()
         CreateMinimapButton()
     else
